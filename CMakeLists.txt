@@ -4,14 +4,15 @@ cmake_minimum_required(VERSION 3.22)
 #  Product name — change it here and everything follows.
 # ---------------------------------------------------------------------------
 set(PRODUCT_NAME "CR4PL4BS" CACHE STRING "Product name")
-project(CR4PL4BS VERSION 0.1.0 LANGUAGES C CXX)
+
+# Must be set BEFORE project(), otherwise the build machine's macOS becomes the minimum
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
+set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Universal binary")
+
+project(CR4PL4BS VERSION 0.1.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
-if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
-    set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "" FORCE)
-endif()
 
 # JUCE: use a local checkout if present, otherwise fetch it
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/JUCE/CMakeLists.txt")
