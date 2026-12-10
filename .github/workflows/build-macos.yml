@@ -8,7 +8,14 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    # Two runner types in parallel: Apple-Silicon runners are often queued for a
+    # long time, the Intel runner builds the same universal app (arm64 + x86_64).
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ macos-15, macos-15-intel ]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -16,7 +23,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/_deps
-          key: juce-8.0.9-${{ runner.os }}
+          key: juce-8.0.9-${{ matrix.runner }}
 
       - name: Configure (universal arm64 + x86_64)
         run: cmake -S . -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
@@ -40,11 +47,11 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: CR4PL4BS-macOS
+          name: CR4PL4BS-macOS-built-on-${{ matrix.runner }}
           path: dist/*.zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: render-test-audio
+          name: render-test-audio-${{ matrix.runner }}
           path: build/out/*.wav
           retention-days: 7
