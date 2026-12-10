@@ -1,1 +1,57 @@
 # CR4PL4BS
+
+A modular glitch / electroacoustic performance workstation for macOS — our own
+take on the Gleetchlab idea (Giorgio Sancristoforo): six loopers, a pile of
+strange processors, one routing matrix in the spirit of the EMS pin matrix,
+no timeline. Time just flows.
+
+Built from scratch in C++17 / JUCE 8. The DSP engine (`Source/core`,
+`Source/modules`) has no JUCE dependency and is tested offline.
+
+## What's inside
+
+| Area | Modules |
+|---|---|
+| **Loopers ×6** | play / rec / overdub / one-shot, speed ±4 (reverse), stretch + pitch, crossfaded loop wraps, random loop points (drunk / random / unique, clocked internal / external / stochastic / by level), loop-point automation, 4-band EQ, bit + sample-rate crusher, lo/hi cut, crop + undo, write WAV, load **any** file as raw data |
+| **Granular / buffer** | Grainy (7 sources, 1–40 grains, random zone), Fluffy Clouds, Lazy DJ automixer, Disgregator *(GL1/2)*, CD Skipper *(GL2/X)* |
+| **Time / pitch** | Harmony (4 shifters + delays), Echogeek (4-head drum echo), Superlooper (60 s overdub + undo), Electronic Dysphemia (stutter), Flicker *(GL1/2)* |
+| **Tone** | Muug ladder filter (random cutoff), Dirty Friend (5 tube blends, 10 noise flavours), Modal Resonator (12 modes, audio- or MIDI-played) |
+| **Spectral** | Dual Spectral Delay (16 bands), Spectral Beauty (256 bands, modes A–D), Spectral Processor (16-band re-patchable vocoder) |
+| **Mixing / space** | Mixer (10 ch + 4 bus, solo/mute/send), Tropical Mixer (min/max algebra), Orbit surround panner (quad / octo) |
+| **Sources** | Generators (4 drifting oscillators + 10 noises, clocked AR) , 4 stereo hardware inputs (mono switch) |
+| **Clocks & modulation** | BPM clock, 2 stochastic clocks, external clock from any input, 4 global mod sources (LFO / S&H / drunk) assignable to **any** knob |
+
+## Better handling than the original
+
+* **One matrix** for everything (no separate patchbay). Rows = outputs, columns = inputs. Click = on/off, drag = **level per connection**, right-click = clear row/column. Ramped connections (0 ms … 2 min).
+* **Quick patch** boxes (`IN <-` / `OUT ->`) on every module panel.
+* Modules **sleep automatically** when nothing is patched into them (no "activate the window" step), and wake up for their tail.
+* **First take sets the loop length** and starts playing; REC on a filled looper overdubs. Loaded samples play immediately.
+* **Snapshots 1–10 as visible buttons** with **morphing** (continuous parameters glide). Shift-click / Shift+number stores.
+* **Every knob**: right-click → MIDI learn, modulate by Mod A–D, reset. Double-click = default.
+* **Projects** save everything incl. samples; live takes / crops are written next to the project automatically.
+* Recorder: one click start, one click stop, auto-named 24-bit WAV in `~/Music/CR4PL4BS/Recordings`.
+* Crop is undoable (Cmd+Z), default buffer 256 samples (not 1024).
+
+## Build
+
+```bash
+cmake -S . -B build -G Xcode          # fetches JUCE 8.0.9 automatically
+cmake --build build --config Release --target Cr4pl4bs
+```
+
+Or let GitHub Actions do it: every push builds a universal (Apple Silicon + Intel) app
+on `macos-15`; download it from the run's *Artifacts*. The build is ad-hoc signed, so
+the first launch needs right-click → *Open* (or `xattr -cr CR4PL4BS.app`).
+
+## Tests
+
+`RenderTest` patches every module into the matrix, renders audio offline and fails on
+NaN/Inf, silence or clipping. It also checks random loop points, reverse, stretch,
+live first-take recording, a feedback loop through the matrix, modulation, and
+measures CPU with all modules chained (≈15 % of one core on the CI box).
+
+## Keys
+
+`Up/Down` select looper · `Space` play/stop · `R` record · `1…0` recall snapshot ·
+`Shift+1…0` store · `Cmd+Z` undo crop/load · `Cmd+S` save · `Cmd+O` open

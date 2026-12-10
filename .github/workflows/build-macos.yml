@@ -1,0 +1,50 @@
+name: build-macos
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache JUCE
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: juce-8.0.9-${{ runner.os }}
+
+      - name: Configure (universal arm64 + x86_64)
+        run: cmake -S . -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build app + tests
+        run: cmake --build build --config Release --target Cr4pl4bs RenderTest -- -quiet
+
+      - name: DSP render tests (every module, NaN / clip / silence)
+        working-directory: build
+        run: |
+          mkdir -p out
+          ./Release/RenderTest
+
+      - name: Ad-hoc sign and package
+        run: |
+          APP=$(find build -name "*.app" -path "*Release*" | head -1)
+          echo "App: $APP"
+          codesign --force --deep --sign - "$APP"
+          mkdir -p dist
+          ditto -c -k --keepParent "$APP" "dist/$(basename "$APP" .app)-macOS.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CR4PL4BS-macOS
+          path: dist/*.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: render-test-audio
+          path: build/out/*.wav
+          retention-days: 7
