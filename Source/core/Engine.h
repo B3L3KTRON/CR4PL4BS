@@ -4,6 +4,7 @@
 // =============================================================================
 #pragma once
 #include "../modules/FxMix.h"
+#include "Descriptions.h"
 
 namespace gx
 {
@@ -74,6 +75,7 @@ public:
         add (std::make_unique<TropicalMixer>());
         add (std::make_unique<Orbit>());
         add (std::make_unique<Mixer>());
+        for (auto& m : modules) applyDescriptions (*m);
         buildPorts();
     }
 
@@ -179,6 +181,7 @@ private:
             {
                 auto& c = cells[(size_t) (s * D + d)];
                 if (c.target.load() > 0.f || c.ramp.current > 0.f || c.ramp.isRamping()) incoming[(size_t) d].push_back (s);
+                else c.display.store (0.f, std::memory_order_relaxed);   // no stale pins in the UI
             }
         std::fill (indeg.begin(), indeg.end(), 0);
         // adjacency module->module via ports

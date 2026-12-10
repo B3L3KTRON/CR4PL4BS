@@ -2,6 +2,7 @@
 // Builds a test loop in Looper 1, patches Looper 1 -> <module> -> MASTER,
 // renders a few seconds and checks for NaN/Inf, silence and clipping.
 #include "../Source/core/Engine.h"
+#include "../Source/core/Demo.h"
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -124,6 +125,42 @@ int main()
         report ("looper live take", st);
         std::printf ("  take length %.2f s\n", lp->buffer()->length / sr);
     }
+    // ---- 3b) bars: REC 2 bars starts on the next bar, stops itself, syncs
+    {
+        Engine e; e.prepare (sr, 256); e.bpm = 100.f;
+        auto* lp = e.bank.loopers[2];
+        e.setConnection (e.findSource ("Audio In 1/2"), e.findDest ("Looper 3"), 1);
+        e.setConnection (e.findSource ("Looper 3"), 0, 1);
+        std::vector<float> sine ((size_t) sr); for (size_t i = 0; i < sine.size(); ++i) sine[i] = 0.3f * std::sin (kTwoPi * 220.f * (float) i / (float) sr);
+        render (e, 1, "", sr, &sine);                 // move the clock off the bar line
+        setP (lp, "recBars", 2); setP (lp, "rec", 1);
+        render (e, 7, "", sr, &sine);                 // 2 bars @100 = 4.8 s (+ wait for bar)
+        const double expect = 2 * 4 * 60.0 / 100.0 * sr;
+        const int got = lp->buffer()->length;
+        const bool ok = std::abs (got - expect) < 2 && lp->findParam ("rec")->get() < 0.5f && lp->findParam ("sync")->get() > 0.5f && lp->findParam ("beats")->get() == 8.f;
+        std::printf ("%-28s %s  length %d (expected %.0f), beats %.0f, sync %d\n", "rec 2 bars + auto sync", ok ? "OK  " : "FAIL", got, expect, lp->findParam ("beats")->get(), (int) lp->findParam ("sync")->get());
+        if (! ok) ++failures;
+    }
+    // ---- 3c) sync: a 2 s sample set to 4 beats at 90 BPM must take exactly 4 beats per cycle
+    {
+        Engine e; e.prepare (sr, 256); e.bpm = 90.f;
+        auto* lp = e.bank.loopers[0]; lp->slot().post (makeTestLoop (sr));
+        e.setConnection (e.findSource ("Looper 1"), 0, 1);
+        setP (lp, "sync", 1); setP (lp, "beats", 4);
+        render (e, 1, "", sr);
+        // measure playhead advance over exactly one beat
+        const double p0 = lp->playheadNorm();
+        render (e, 0, "", sr); // no-op
+        const int beatSamples = (int) std::lround (60.0 / 90.0 * sr);
+        { std::vector<float> l ((size_t) beatSamples), r ((size_t) beatSamples); float* o[2] = { l.data(), r.data() }; e.process (nullptr, 0, o, 2, beatSamples); }
+        double d = lp->playheadNorm() - p0; if (d < 0) d += 1.0;
+        const bool ok = std::fabs (d - 0.25) < 0.01;
+        std::printf ("%-28s %s  one beat moved %.4f of the loop (expected 0.25)\n", "sync to BPM", ok ? "OK  " : "FAIL", d);
+        if (! ok) ++failures;
+        setP (lp, "ts", 1); report ("sync + stretch", render (e, 3, "looper_sync_stretch", sr));
+        setP (lp, "ts", 0); setP (lp, "rndMode", 4); setP (lp, "grid", 4); setP (lp, "rndDiv", 9);
+        report ("random grid jumps", render (e, 4, "looper_grid", sr));
+    }
     // ---- 4) feedback loop through the matrix + chain + ramps
     {
         Engine e; e.prepare (sr, 256);
@@ -162,6 +199,29 @@ int main()
         const double secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
         report ("everything chained", st);
         std::printf ("  CPU: %.1f%% of one core for all %zu modules (10 s audio in %.2f s)\n", secs / 10.0 * 100.0, e.modules.size(), secs);
+    }
+    // ---- 7) demo: every scene must sound, stay finite and below clipping
+    {
+        Engine e; e.prepare (sr, 256); e.bpm = (float) demo::kBpm;
+        auto smp = demo::makeSamples (sr);
+        for (int i = 0; i < 6; ++i) e.bank.loopers[(size_t) i]->slot().post (std::move (smp[(size_t) i]));
+        render (e, 0, "", sr);
+        Rng r (3);
+        for (int k = 0; k < 10; ++k)
+        {
+            demo::setupScene (e, k, r);
+            report (std::string ("demo ") + std::to_string (k + 1) + " " + demo::scenes()[(size_t) k].name, render (e, 6, "demo_" + std::to_string (k + 1), sr));
+        }
+        // random module + random patch stress: 20 rounds
+        bool bad = false; float peak = 0;
+        for (int round = 0; round < 20; ++round)
+        {
+            for (auto& m : e.modules) if (m->type != "mixer") randomizeModule (*m, r);
+            randomPatch (e, r);
+            auto st = render (e, 1, "", sr); bad |= st.nan; peak = std::max (peak, st.peak);
+        }
+        std::printf ("%-28s %s  20 rounds, peak %.3f%s\n", "random stress", ! bad && peak <= 1.0001f ? "OK  " : "FAIL", peak, bad ? "  NaN!" : "");
+        if (bad || peak > 1.0001f) ++failures;
     }
     std::printf ("\n%s (%d failures)\n", failures == 0 ? "ALL PASSED" : "FAILURES", failures);
     return failures == 0 ? 0 : 1;

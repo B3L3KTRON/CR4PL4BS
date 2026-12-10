@@ -59,7 +59,9 @@ private:
 class Looper : public Module
 {
 public:
-    enum RandomMode { RndOff = 0, RndDrunk, RndRandom, RndUnique };
+    enum RandomMode { RndOff = 0, RndDrunk, RndRandom, RndUnique, RndGrid };
+    static constexpr int kGrid[7] = { 1, 2, 4, 8, 16, 32, 64 };
+    static constexpr int kRecBars[6] = { 0, 1, 2, 4, 8, 16 };
 
     explicit Looper (int index)
         : Module ("looper", "Looper " + std::to_string (index + 1), Category::Source, 1, 1)
@@ -89,7 +91,7 @@ public:
         srRatio  = &addParam ("srate", "S.Rate", 0.01f, 1, 1, "", 0.4f);
         loCut    = &addParam ("loCut", "Lo Cut", 10, 4000, 10, "Hz", 0.3f);
         hiCut    = &addParam ("hiCut", "Hi Cut", 200, 20000, 20000, "Hz", 0.3f);
-        rndMode  = &addChoice ("rndMode", "Random", { "Off", "Drunk", "Random", "Unique" });
+        rndMode  = &addChoice ("rndMode", "Random", { "Off", "Drunk", "Random", "Unique", "Grid" });
         rndSrc   = &addChoice ("rndSource", "Clock", clockSourceNames());
         rndDiv   = &addChoice ("rndDiv", "Rate", divisionNames(), 7);
         rndProb  = &addParam ("rndProb", "Prob", 0, 100, 100, "%");
@@ -99,7 +101,42 @@ public:
         rndThresh= &addParam ("rndThresh", "Thresh", 0.001f, 1, 0.2f, "", 0.4f);
         autoRec  = &addToggle ("autoRec", "Auto Rec");
         autoPlay = &addToggle ("autoPlay", "Auto Play");
+        // --- bars / sync (Looperat-style), appended so older snapshots keep their indices
+        syncP    = &addToggle ("sync", "Sync");
+        beatsP   = &addParam ("beats", "Length", 0.25f, 256, 8, "beats", 0.35f);
+        gridP    = &addChoice ("grid", "Grid", { "1", "2", "4", "8", "16", "32", "64" }, 3);
+        recBarsP = &addChoice ("recBars", "Rec Length", { "Free", "1 Bar", "2 Bars", "4 Bars", "8 Bars", "16 Bars" }, 0);
+        // descriptions (tooltips)
+        play->desc = "Start / stop playback";
+        rec->desc = "Empty looper: record a first take (sets the loop length). Filled looper: overdub.";
+        oneShot->desc = "Play the loop once and stop";
+        ts->desc = "Time-stretch: Speed / Sync change the tempo without changing the pitch";
+        speed->desc = "Playback speed. Negative = reverse. With SYNC on this is a multiplier of the tempo-synced speed.";
+        pitch->desc = "Pitch in semitones (only with STRETCH on)";
+        xfadeMs->desc = "Crossfade at loop wraps and jumps - prevents clicks";
+        syncP->desc = "Lock the loop to the BPM clock: the whole sample lasts LENGTH beats";
+        beatsP->desc = "Musical length of the whole sample in beats (4 beats = 1 bar)";
+        gridP->desc = "Divide the sample into N parts: loop selections snap to them, Random 'Grid' jumps between them";
+        recBarsP->desc = "Record length. Free = until you press REC again. Bars = starts on the next bar, stops automatically, syncs.";
+        rndMode->desc = "Random loop points: Drunk walks, Random jumps, Unique never repeats, Grid jumps between grid parts";
+        rndProb->desc = "Chance that a clock tick moves the loop";
+        rndSize->desc = "Length of the random loop";
+        rndSmooth->desc = "Crossfade time of each random jump";
+        rndStep->desc = "Maximum step of the drunk walk";
+        bits->desc = "Bit depth reduction"; srRatio->desc = "Sample-rate reduction (1 = off)";
+        viewS->desc = "Zone for random loop points (Alt/Cmd-drag on the waveform)"; viewE->desc = viewS->desc;
     }
+
+    // guess a musical length for a loaded sample: power-of-two bars closest to the BPM
+    static double guessBeats (double seconds, double bpm)
+    {
+        const double beats = seconds * bpm / 60.0;
+        if (beats < 1.5) return std::max (0.25, std::round (beats * 4.0) / 4.0);
+        const double bars = std::pow (2.0, std::round (std::log2 (std::max (0.25, beats / 4.0))));
+        return std::clamp (bars * 4.0, 1.0, 256.0);
+    }
+    bool   isArmed() const { return armed.load (std::memory_order_relaxed); }
+    float  recProgress() const { return recProg.load (std::memory_order_relaxed); }
 
     void prepare (double sr, int) override
     {
@@ -130,7 +167,7 @@ public:
         float* outL = outs[0].l.data(); float* outR = outs[0].r.data();
         std::fill_n (outL, n, 0.f); std::fill_n (outR, n, 0.f);
 
-        handleRecording (n);
+        handleRecording (t, n);
 
         const bool playing = play->get() > 0.5f && buf->length > 1;
         if (! playing) { for (auto& v : voices) v.active = false; needsRestart = true; updateMeter (n); playheadDisplay = -1; return; }
@@ -138,12 +175,24 @@ public:
         computeLoop();
         const double rateComp = buf->sourceRate / sampleRate;
         const float  spd = speed->eff();
-        const double step = spd * rateComp;
+        const bool   synced = syncP->get() > 0.5f;
+        const double syncStep = (double) buf->length / (std::max (0.25f, beatsP->get()) * t.samplesPerBeat());
+        const double step = synced ? syncStep * spd : spd * rateComp;
         const bool   stretch = ts->get() > 0.5f;
         const float  pitchRatio = midiToRatio (pitch->eff());
         xfadeLen = std::max (16, (int) (xfadeMs->eff() * 0.001 * sampleRate));
 
-        if (needsRestart) { spawnVoice (step >= 0 ? loopS : loopE - 1); needsRestart = false; }
+        if (needsRestart)
+        {
+            double startPos = step >= 0 ? loopS : loopE - 1;
+            if (synced && step != 0)   // start phase-aligned to the bar clock
+            {
+                const double regionBeats = std::max (0.0625, (loopE - loopS) / std::fabs (step) / t.samplesPerBeat());
+                const double ph = std::fmod (t.beatPos, regionBeats) / regionBeats;
+                startPos = step >= 0 ? loopS + ph * (loopE - loopS) : loopE - 1 - ph * (loopE - loopS);
+            }
+            spawnVoice (startPos); needsRestart = false;
+        }
 
         // random loop points + automation, evaluated at trigger points
         runRandom (t, n);
@@ -286,6 +335,14 @@ private:
                     const int slots = std::max (2, (int) ((zoneE - zoneS) / size));
                     int k; do { k = rng.integer (slots); } while (k == lastSlot && slots > 1);
                     lastSlot = k; s = zoneS + k * size; break; }
+                case RndGrid: {
+                    const int g = kGrid[std::clamp (gridP->effInt(), 0, 6)];
+                    const double part = (double) len / g;
+                    const int first = (int) std::ceil (zoneS / part - 1e-6), last = std::max (first, (int) std::floor (zoneE / part + 1e-6) - 1);
+                    const int k = first + rng.integer (last - first + 1);
+                    ovS = k * part; ovE = std::min ((double) len, ovS + part); overrideLoop = true;
+                    jumpSmoothSamples = std::max (16, (int) (rndSmooth->eff() * 0.001 * sampleRate));
+                    pendingJumpAt = at; return; }
                 default: s = zoneS + rng.uni() * (zoneE - zoneS - size); break;
             }
             ovS = std::max (0.0, s); ovE = std::min ((double) len, ovS + size); overrideLoop = true;
@@ -327,7 +384,7 @@ private:
         }
     }
 
-    void handleRecording (int n)
+    void handleRecording (const Transport& t, int n)
     {
         if (eraseRequest.exchange (false))
         {
@@ -335,10 +392,30 @@ private:
             buf->length = 0; buf->name = "empty"; play->set (0);
         }
         const bool want = rec->get() > 0.5f;
+        const int  bars = kRecBars[std::clamp (recBarsP->effInt(), 0, 5)];
+        int startAt = 0;
+        if (want && ! recordingNow && ! armed && buf->length < 2 && bars > 0) { armed = true; lastBar = (long long) std::floor (t.beatPos / 4.0); }
+        if (! want && armed) { armed = false; recProg = 0; }
+        if (armed)
+        {
+            // wait for the next bar line
+            const double spb = t.samplesPerBeat(); int found = -1;
+            for (int i = 0; i < n; ++i)
+            {
+                const long long b = (long long) std::floor ((t.beatPos + i / spb) / 4.0);
+                if (b != lastBar) { found = i; break; }
+            }
+            if (found < 0) return;
+            armed = false; startAt = found;
+            recTarget = (int) std::lround (bars * 4.0 * spb);
+            recTarget = std::min (recTarget, buf->capacity());
+        }
+        else if (want && ! recordingNow) recTarget = bars > 0 ? recTarget : 0;
         if (want && ! recordingNow)
         {
             recordingNow = true;
             firstTakePending = buf->length < 2;
+            if (! firstTakePending || bars == 0) recTarget = 0;
             if (firstTakePending) { recHead = 0; buf->sourceRate = sampleRate; play->set (0); }
         }
         if (! want && recordingNow)
@@ -348,7 +425,9 @@ private:
             {
                 buf->length = std::max (2, recHead); buf->name = "live take";
                 start->set (0); end->set (1); needsRestart = true; play->set (1);
-                firstTakePending = false;
+                if (recTarget > 0) { beatsP->set ((float) kRecBars[std::clamp (recBarsP->effInt(), 0, 5)] * 4.f); syncP->set (1); }
+                else beatsP->set ((float) guessBeats (buf->length / sampleRate, t.bpm));
+                firstTakePending = false; recTarget = 0; recProg = 0;
             }
         }
         if (! recordingNow) return;
@@ -356,8 +435,9 @@ private:
         const float* inL = ins[0].l.data(); const float* inR = ins[0].r.data();
         if (firstTakePending)
         {
-            const int cap = buf->capacity();
-            for (int i = 0; i < n && recHead < cap; ++i, ++recHead) { buf->l[(size_t) recHead] = inL[i]; buf->r[(size_t) recHead] = inR[i]; }
+            const int cap = recTarget > 0 ? recTarget : buf->capacity();
+            for (int i = startAt; i < n && recHead < cap; ++i, ++recHead) { buf->l[(size_t) recHead] = inL[i]; buf->r[(size_t) recHead] = inR[i]; }
+            if (recTarget > 0) recProg = (float) recHead / (float) recTarget;
             buf->length = recHead; // so the waveform grows live
             if (recHead >= cap) rec->set (0);
             return;
@@ -400,7 +480,9 @@ private:
     // params
     Param *play, *rec, *oneShot, *autoplay, *start, *end, *viewS, *viewE, *volume, *pan, *speed, *ts, *pitch, *feedback, *xfadeMs,
           *eqLow, *eqLM, *eqLMf, *eqHM, *eqHMf, *eqHigh, *bits, *srRatio, *loCut, *hiCut,
-          *rndMode, *rndSrc, *rndDiv, *rndProb, *rndSize, *rndSmooth, *rndStep, *rndThresh, *autoRec, *autoPlay;
+          *rndMode, *rndSrc, *rndDiv, *rndProb, *rndSize, *rndSmooth, *rndStep, *rndThresh, *autoRec, *autoPlay,
+          *syncP, *beatsP, *gridP, *recBarsP;
+    std::atomic<bool> armed { false }; std::atomic<float> recProg { 0.f }; long long lastBar = 0; int recTarget = 0;
 
     std::unique_ptr<SampleBuffer> buf;
     BufferSlot bufferSlot;

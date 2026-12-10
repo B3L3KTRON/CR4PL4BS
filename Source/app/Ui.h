@@ -5,6 +5,7 @@
 #pragma once
 #include <JuceHeader.h>
 #include "core/Engine.h"
+#include "core/Randomize.h"
 
 namespace ui
 {
@@ -51,13 +52,17 @@ namespace col
     }
 }
 
+// All UI text goes through here. kFontScale makes everything ~20 % larger than v0.1.
+static constexpr float kFontScale = 1.2f;
 inline Font uiFont (float h, bool bold = false)
 {
-    if (col::theme == 1) return FontOptions (Font::getDefaultMonospacedFontName(), h, bold ? Font::bold : Font::plain);
+    h *= kFontScale;
    #if JUCE_MAC
-    return FontOptions ("Helvetica Neue", h, bold ? Font::bold : Font::plain);
+    if (col::theme == 1) return FontOptions ("Menlo", h * 0.92f, bold ? Font::bold : Font::plain);
+    return FontOptions ("Avenir Next Condensed", bold ? "Demi Bold" : "Medium", h);
    #else
-    return FontOptions (h, bold ? Font::bold : Font::plain);
+    if (col::theme == 1) return FontOptions (Font::getDefaultMonospacedFontName(), h * 0.92f, bold ? Font::bold : Font::plain);
+    return FontOptions (h * 0.95f, bold ? Font::bold : Font::plain);
    #endif
 }
 // Wide-spaced caps for headings ("LAB-MATRIX" style)
@@ -343,6 +348,7 @@ public:
         s.setMouseDragSensitivity (180);
         s.onValueChange = [this] { param.setNorm ((float) s.getValue()); updateText(); };
         s.setPopupMenuEnabled (false);
+        s.setTooltip (String (p.name) + (p.desc.empty() ? String() : ":  " + String (p.desc)) + "   (right-click: MIDI learn / modulate)");
         s.addMouseListener (this, false);
         addAndMakeVisible (s);
         name.setText (p.name, dontSendNotification); name.setJustificationType (Justification::centred);
@@ -355,18 +361,19 @@ public:
     void resized() override
     {
         auto b = getLocalBounds();
-        name.setFont (uiFont (small ? 9.5f : 10.5f));
-        value.setFont (uiFont (small ? 9.5f : 10.5f));
+        name.setFont (uiFont (small ? 10.f : 10.5f));
+        value.setFont (uiFont (small ? 10.5f : 10.5f, true));
         if (small) // inline: dial left, name + value stacked on the right
         {
-            const int d = jmin (b.getHeight(), 30);
+            const int d = jmin (b.getHeight(), 34);
             s.setBounds (b.removeFromLeft (d).withSizeKeepingCentre (d, d));
-            auto t = b.withSizeKeepingCentre (b.getWidth(), 28);
+            b.removeFromLeft (3);
+            auto t = b.withSizeKeepingCentre (b.getWidth(), 32);
             name.setJustificationType (Justification::centredLeft); value.setJustificationType (Justification::centredLeft);
-            name.setBounds (t.removeFromTop (14)); value.setBounds (t);
+            name.setBounds (t.removeFromTop (16)); value.setBounds (t);
             return;
         }
-        name.setBounds (b.removeFromTop (13)); value.setBounds (b.removeFromBottom (13)); s.setBounds (b);
+        name.setBounds (b.removeFromTop (16)); value.setBounds (b.removeFromBottom (16)); s.setBounds (b);
     }
     void refresh() override
     {
@@ -395,12 +402,12 @@ class Choice : public ParamControl
 public:
     Choice (Ctx& c, gx::Module& m, gx::Param& p, Colour accent, bool withLabel = true) : ParamControl (c, m, p, accent), labelled (withLabel)
     {
-        box.setTooltip (p.name);
+        box.setTooltip (String (p.name) + (p.desc.empty() ? String() : ":  " + String (p.desc)));
         for (size_t i = 0; i < p.choices.size(); ++i) box.addItem (p.choices[i], (int) i + 1);
         box.onChange = [this] { param.set ((float) box.getSelectedItemIndex()); };
         box.addMouseListener (this, false);
         name.setText (p.name, dontSendNotification); name.setColour (Label::textColourId, col::dim);
-        name.setFont (uiFont (10.5f));
+        name.setFont (uiFont (10.f));
         addAndMakeVisible (box); addAndMakeVisible (name); refresh();
     }
     void mouseDown (const MouseEvent& e) override { if (e.mods.isPopupMenu()) menu(); }
@@ -408,8 +415,8 @@ public:
     {
         auto b = getLocalBounds();
         name.setVisible (labelled);
-        if (labelled) name.setBounds (b.removeFromTop (13));
-        box.setBounds (b.removeFromTop (22));
+        if (labelled) name.setBounds (b.removeFromTop (16));
+        box.setBounds (b.removeFromTop (24));
     }
     void refresh() override { const int i = (int) std::lround (param.get()); if (box.getSelectedItemIndex() != i) box.setSelectedItemIndex (i, dontSendNotification); }
 private:
@@ -427,6 +434,7 @@ public:
         btn.onClick = [this] {
             if (param.kind == gx::Param::Kind::Trigger) param.set (1.f);
             else param.set (btn.getToggleState() ? 1.f : 0.f); };
+        btn.setTooltip (p.desc.empty() ? String (p.name) : String (p.desc));
         btn.addMouseListener (this, false);
         addAndMakeVisible (btn); refresh();
     }
@@ -468,22 +476,85 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-//  Generic module panel: header (power, name, meter, quick routing) + controls
+//  Live band displays for the spectral modules (makes them readable at a glance)
+// ---------------------------------------------------------------------------
+class BandDisplay : public Component
+{
+public:
+    explicit BandDisplay (gx::Module& m) : mod (m) {}
+    void paint (Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat();
+        g.setColour (Colours::black); g.fillRect (r);
+        g.setColour (col::line); for (int k = 1; k < 4; ++k) g.fillRect (r.getX(), r.getY() + r.getHeight() * (float) k / 4.f, r.getWidth(), 1.f);
+        g.setColour (col::frame.withAlpha (0.5f)); g.drawRect (r, 1.f);
+        const Colour c = col::forCategory (mod.category);
+        g.setFont (uiFont (9.f)); g.setColour (col::dim);
+        if (auto* sb = dynamic_cast<gx::SpectralBeauty*> (&mod))
+        {
+            Path p; const int n = gx::SpectralBeauty::kBands;
+            for (int b = 0; b < n; ++b)
+            {
+                const float x = r.getX() + r.getWidth() * (float) b / (float) (n - 1), y = r.getBottom() - 2.f - (r.getHeight() - 4.f) * sb->bandValue (b);
+                if (b == 0) p.startNewSubPath (x, y); else p.lineTo (x, y);
+            }
+            g.setColour (c); g.strokePath (p, PathStrokeType (1.5f));
+            g.setColour (col::dim); g.drawText ("EQ CURVE  low -> high", r.reduced (4, 2), Justification::topLeft);
+        }
+        else if (auto* sd = dynamic_cast<gx::SpectralDelay*> (&mod))
+        {
+            const int n = gx::SpectralDelay::numBands(); const float w = r.getWidth() / (float) n;
+            for (int b = 0; b < n; ++b)
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    const float v = sd->bandDelay (ch, b), h = (r.getHeight() - 4.f) * v;
+                    g.setColour (c.withAlpha (ch == 0 ? 0.9f : 0.45f));
+                    g.fillRect (r.getX() + w * (float) b + 1.f + (float) ch * w * 0.45f, r.getBottom() - 2.f - h, w * 0.45f - 1.f, h);
+                }
+            g.setColour (col::dim); g.drawText ("DELAY PER BAND (L / R)  low -> high", r.reduced (4, 2), Justification::topLeft);
+        }
+        else if (auto* sp = dynamic_cast<gx::SpectralProcessor*> (&mod))
+        {
+            const int n = gx::SpectralProcessor::kBands; const float w = r.getWidth() / (float) n;
+            for (int b = 0; b < n; ++b)
+            {
+                const float v = jlimit (0.f, 1.f, std::sqrt (sp->bandEnv (b)) * 3.f), h = (r.getHeight() - 4.f) * v;
+                g.setColour (c); g.fillRect (r.getX() + w * (float) b + 1.f, r.getBottom() - 2.f - h, w - 2.f, h);
+            }
+            g.setColour (col::dim); g.drawText ("MODULATOR BANDS  low -> high", r.reduced (4, 2), Justification::topLeft);
+        }
+    }
+    static bool wants (const gx::Module& m) { return m.type == "specbeauty" || m.type == "specdelay" || m.type == "vocoder"; }
+private:
+    gx::Module& mod;
+};
+
+// ---------------------------------------------------------------------------
+//  Generic module panel: header (power, name, RND, meter, quick routing) + controls
 // ---------------------------------------------------------------------------
 class ModulePanel : public Component
 {
 public:
+    static constexpr int kRow = 74, kHead = 64, kDisplay = 64;
     ModulePanel (Ctx& c, gx::Module& m, int columns = 5, bool header = true) : ctx (c), module (m), cols (columns), showHeader (header)
     {
         accent = col::forCategory (m.category);
         for (auto& p : m.params) { auto ctl = makeControl (c, m, *p, accent); addAndMakeVisible (*ctl); controls.push_back (std::move (ctl)); }
+        if (BandDisplay::wants (m)) { display = std::make_unique<BandDisplay> (m); addAndMakeVisible (*display); }
         if (showHeader)
         {
             power.setButtonText ("ON"); power.setClickingTogglesState (true); power.setToggleState (m.enabled.load(), dontSendNotification);
             power.setColour (TextButton::buttonOnColourId, accent);
             power.onClick = [this] { module.enabled = power.getToggleState(); };
             power.setTooltip ("Power. Modules without input fall asleep automatically to save CPU.");
-            addAndMakeVisible (power); addAndMakeVisible (meter);
+            rnd.setButtonText ("RND"); rnd.setTooltip ("Randomize this module (safe ranges; levels stay). Shift-click = only a little.");
+            rnd.onClick = [this]
+            {
+                static gx::Rng r ((uint64) Time::getHighResolutionTicks());
+                gx::randomizeModule (module, r, ModifierKeys::currentModifiers.isShiftDown() ? 0.3f : 1.f);
+                refresh();
+            };
+            addAndMakeVisible (power); addAndMakeVisible (rnd); addAndMakeVisible (meter);
             inBox.setTextWhenNothingSelected ("IN <-"); outBox.setTextWhenNothingSelected ("OUT ->");
             inBox.setTooltip ("Quick patch: pick a source to feed this module (adds a matrix connection)");
             outBox.setTooltip ("Quick patch: send this module somewhere (adds a matrix connection)");
@@ -497,7 +568,7 @@ public:
     {
         const int cw = jmax (1, (width - 8) / cols);
         int x = 0, rows = 1; for (auto& c : controls) { const int span = dynamic_cast<Choice*> (c.get()) ? 2 : 1; if (x + span > cols) { ++rows; x = 0; } x += span; (void) cw; }
-        return (showHeader ? 30 : 4) + rows * 64 + 6;
+        return (showHeader ? kHead : 4) + (display ? kDisplay + 4 : 0) + rows * kRow + 6;
     }
     void paint (Graphics& g) override
     {
@@ -506,13 +577,14 @@ public:
         g.setColour (col::frame.withAlpha (module.enabled.load() ? 0.65f : 0.25f)); g.drawRect (b, 1.f);
         if (showHeader)
         {
+            // row 1: ON  RND  | NAME ............ | meter
             const String t = String (module.name).toUpperCase();
-            const int right = (! module.ins.empty() ? inBox.getX() : outBox.getX()) - 6;
-            auto tr = Rectangle<float> (48.f, 6.f, (float) jmax (40, right - 48), 20.f);
+            const int left = rnd.getRight() + 8, right = meter.getX() - 6;
+            auto tr = Rectangle<float> ((float) left, 6.f, (float) jmax (40, right - left), 24.f);
             g.setColour (col::forCategory (module.category)); g.fillRect (tr.withWidth (3.f));
-            g.setColour (col::text); g.setFont (headFont (13.f));
-            g.drawFittedText (t, tr.withTrimmedLeft (8.f).toNearestInt(), Justification::centredLeft, 1, 0.55f);
-            g.setColour (col::line); g.fillRect (6.f, 31.f, b.getWidth() - 12.f, 1.f);
+            g.setColour (col::text); g.setFont (headFont (16.f));
+            g.drawFittedText (t, tr.withTrimmedLeft (9.f).toNearestInt(), Justification::centredLeft, 1, 0.7f);
+            g.setColour (col::line); g.fillRect (6.f, (float) kHead - 1.f, b.getWidth() - 12.f, 1.f);
         }
     }
     void resized() override
@@ -520,19 +592,23 @@ public:
         auto b = getLocalBounds().reduced (4);
         if (showHeader)
         {
-            auto h = b.removeFromTop (24); b.removeFromTop (2);
-            power.setBounds (h.removeFromLeft (38).reduced (0, 2));
-            meter.setBounds (h.removeFromRight (36).reduced (2, 6));
-            outBox.setBounds (h.removeFromRight (92).reduced (2, 1));
-            if (! module.ins.empty()) inBox.setBounds (h.removeFromRight (92).reduced (2, 1));
+            auto h = b.removeFromTop (kHead - 6); b.removeFromTop (4);
+            auto r1 = h.removeFromTop (28); h.removeFromTop (2);
+            power.setBounds (r1.removeFromLeft (40).reduced (0, 2));
+            r1.removeFromLeft (4); rnd.setBounds (r1.removeFromLeft (44).reduced (0, 2));
+            meter.setBounds (r1.removeFromRight (34).reduced (2, 8));
+            // row 2: IN <-  |  OUT ->
+            if (! module.ins.empty()) { inBox.setBounds (h.removeFromLeft (h.getWidth() / 2).reduced (0, 1).withTrimmedRight (3)); outBox.setBounds (h.reduced (0, 1).withTrimmedLeft (3)); }
+            else outBox.setBounds (h.reduced (0, 1));
         }
+        if (display) { display->setBounds (b.removeFromTop (kDisplay).reduced (2, 0)); b.removeFromTop (4); }
         const int cw = b.getWidth() / cols; int x = 0, y = b.getY();
         for (auto& c : controls)
         {
             const int span = dynamic_cast<Choice*> (c.get()) ? 2 : 1;
-            if (x + span > cols) { x = 0; y += 64; }
-            c->setBounds (b.getX() + x * cw + 2, y + 2, span * cw - 4, dynamic_cast<Toggle*> (c.get()) ? 40 : 60);
-            if (auto* t = dynamic_cast<Toggle*> (c.get())) t->setBounds (t->getBounds().withTrimmedTop (16));
+            if (x + span > cols) { x = 0; y += kRow; }
+            c->setBounds (b.getX() + x * cw + 2, y + 2, span * cw - 4, dynamic_cast<Toggle*> (c.get()) ? 44 : kRow - 4);
+            if (auto* t = dynamic_cast<Toggle*> (c.get())) t->setBounds (t->getBounds().withTrimmedTop (18));
             x += span;
         }
     }
@@ -540,6 +616,7 @@ public:
     {
         for (auto& c : controls) c->refresh();
         meter.set (module.meter[0], module.meter[1]);
+        if (display) display->repaint();
         if (power.getToggleState() != module.enabled.load()) { power.setToggleState (module.enabled.load(), dontSendNotification); repaint(); }
     }
     gx::Module& getModule() { return module; }
@@ -569,7 +646,8 @@ private:
     }
     Ctx& ctx; gx::Module& module; int cols; bool showHeader; Colour accent;
     std::vector<std::unique_ptr<ParamControl>> controls;
-    TextButton power; Meter meter; ComboBox inBox, outBox;
+    std::unique_ptr<BandDisplay> display;
+    TextButton power, rnd; Meter meter; ComboBox inBox, outBox;
 };
 // Re-tint every widget after a skin change: role colours set at construction are
 // translated from the old palette to the new one, fonts follow the skin.
@@ -581,7 +659,7 @@ inline void retint (Component& c, int from, int to)
     if (auto* l = dynamic_cast<Label*> (&c))
     {
         fix (Label::textColourId);
-        const auto f = l->getFont(); l->setFont (uiFont (f.getHeight(), f.isBold()));
+        const auto f = l->getFont(); l->setFont (uiFont (10.f, f.isBold()).withHeight (f.getHeight()));
     }
     for (auto* ch : c.getChildren()) retint (*ch, from, to);
     c.repaint();

@@ -21,6 +21,16 @@ Built from scratch in C++17 / JUCE 8. The DSP engine (`Source/core`,
 | **Sources** | Generators (4 drifting oscillators + 10 noises, clocked AR) , 4 stereo hardware inputs (mono switch) |
 | **Clocks & modulation** | BPM clock, 2 stochastic clocks, external clock from any input, 4 global mod sources (LFO / S&H / drunk) assignable to **any** knob |
 
+## New in 0.2
+
+* **Bars like the Looperat**: every looper has a musical LENGTH (guessed on load, 1/2 and x2), **SYNC** to the BPM (phase-aligned), a **GRID** of 1-64 parts with snapping, REC in **1/2/4/8/16 bars** (starts on the next bar, stops itself).
+* **Loops you can grab**: drag the loop edges, drag the loop body to move it, mouse wheel nudges it by one grid part, Shift = free, Alt/Cmd = random zone. Bar ruler above the waveform.
+* **Random everywhere**: RND on every module and every looper, RANDOM PATCH (always audible, never a feedback loop), RANDOM ALL (glides over the MORPH time). Looper random mode **Grid** jumps between grid parts.
+* **DEMO**: six synthesised loops + 10 scenes on the snapshot buttons (hover for a description).
+* **Matrix**: bigger, grouped (loopers / sources / effects / spectral / mix), COMPACT hides rare ports, plain-language list of active connections with level sliders, LOOPS / SPLIT / PANEL layouts.
+* Bigger, clearer type (Avenir Next Condensed), a tooltip for every control, live band displays on the spectral modules.
+* Self test: `CRL_SELFTEST=report.txt ./CR4PL4BS` drives the whole app (demo, snapshots, save/load, crop/undo, bar recording, MIDI learn, all randomisers, skins).
+
 ## Better handling than the original
 
 * **One matrix** for everything (no separate patchbay). Rows = outputs, columns = inputs. Click = on/off, drag = **level per connection**, right-click = clear row/column. Ramped connections (0 ms … 2 min).

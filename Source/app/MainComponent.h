@@ -1,5 +1,6 @@
 #pragma once
 #include "Views.h"
+#include "core/Demo.h"
 
 namespace ui
 {
@@ -40,14 +41,22 @@ private:
     void timerCallback() override;
     void post (int looper, std::unique_ptr<gx::SampleBuffer> b, const String& path, bool raw);
     std::unique_ptr<gx::SampleBuffer> copyCurrent (int looper) const;
-    void storeSnapshot (int k);
-    void recallSnapshot (int k);
+    void storeSnapshot (int k, const String& name = {}, const String& text = {});
+    void recallSnapshot (int k, double morphSeconds = -1.0);
+    void morphTo (const std::vector<std::pair<gx::Param*, float>>& targets, double seconds);
     void toggleRecording();
     void showAudioSettings();
     var toJson();
     void fromJson (const var& v, const File& baseDir);
     void selectLooper (int k);
     void setSkin (int t);
+    void setLayoutMode (int m);
+    void randomAll();
+    void loadDemo();
+    void runSelfTest (const File& report);
+    void pump (int blocks);
+    void flash (const String& text);
+    String flashText; uint32 flashUntil = 0; bool demoLoaded = false; int recallTicket = 0;
 
     // engine + context
     gx::Engine engine;
@@ -63,12 +72,12 @@ private:
     TabbedComponent tabs { TabbedButtonBar::TabsAtTop };
     MatrixView* matrixView = nullptr; RackView* rackView = nullptr; RackView* spectralView = nullptr; MixerView* mixerView = nullptr; ModView* modView = nullptr;
     StretchableLayoutManager split; std::unique_ptr<StretchableLayoutResizerBar> splitBar;
-    Component looperArea;
+    Component looperArea; Viewport looperView; int layoutMode = 1; double pendingSplit = -1;
     int selected = 0;
 
     // top bar
     Label title, cpu, recTime, status;
-    TextButton skinB; TextButton dspB { "DSP" }, audioB { "AUDIO" }, openB { "OPEN" }, saveB { "SAVE" }, recB { "REC" }, helpB { "?" };
+    TextButton skinB, rndAllB { "RANDOM ALL" }, demoB { "DEMO" }, loopsB { "LOOPS" }, splitB { "SPLIT" }, panelB { "PANEL" }; TextButton dspB { "DSP" }, audioB { "AUDIO" }, openB { "OPEN" }, saveB { "SAVE" }, recB { "REC" }, helpB { "?" };
     Slider bpm, morph, masterGain;
     TextButton snapB[10];
     Meter masterMeter;
@@ -82,7 +91,7 @@ private:
     std::array<String, 6> samplePath; std::array<bool, 6> sampleRaw {};
 
     // snapshots (10 visible buttons; click = recall, shift-click = store)
-    struct Snapshot { bool valid = false; std::vector<float> params; std::vector<float> matrix; };
+    struct Snapshot { bool valid = false; std::vector<float> params; std::vector<float> matrix; String name, text; };
     std::array<Snapshot, 10> snaps;
     struct Morph { bool active = false; std::vector<float> from, to; double t0 = 0, dur = 0; } morphState;
     std::vector<gx::Param*> allParams() const;

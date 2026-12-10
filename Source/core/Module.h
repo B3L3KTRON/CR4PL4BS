@@ -17,7 +17,7 @@ struct Param
 {
     enum class Kind { Continuous, Choice, Toggle, Trigger };
 
-    std::string id, name, unit;
+    std::string id, name, unit, desc;   // desc = tooltip text
     float minV = 0, maxV = 1, defV = 0, skew = 1.f;  // skew < 1 => more resolution at the low end
     Kind kind = Kind::Continuous;
     std::vector<std::string> choices;

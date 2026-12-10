@@ -146,17 +146,26 @@ class SpectralDelay : public Module
 public:
     SpectralDelay() : Module ("specdelay", "Dual Spectral Delay", Category::Spectral, 1, 1)
     {
-        maxP   = &addParam ("maxTime", "Max Delay", 20, 3000, 800, "ms", 0.5f);
+        maxP   = &addParam ("maxTime", "Delay Range", 20, 3000, 800, "ms", 0.5f);
         fbP    = &addParam ("feedback", "Feedback", 0, 0.99f, 0.5f);
-        src    = &addChoice ("source", "Trigger", clockSourceNames());
+        src    = &addChoice ("source", "New Delays On", clockSourceNames());
         div    = &addChoice ("div", "Rate", divisionNames(), 3);
-        stepP  = &addParam ("step", "Drunk Step", 0, 1, 0.2f);
+        stepP  = &addParam ("step", "Change Amount", 0, 1, 0.2f);
         thresh = &addParam ("thresh", "Thresh", 0.001f, 1, 0.2f, "", 0.4f);
-        tiltP  = &addParam ("tilt", "Tilt", -1, 1, 0);
+        tiltP  = &addParam ("tilt", "Low/High Tilt", -1, 1, 0);
         linkP  = &addToggle ("link", "Link L/R");
         mixP   = &addParam ("mix", "Mix", 0, 1, 0.5f);
         for (int c = 0; c < 2; ++c) for (int b = 0; b < kBands; ++b) delays[c][b] = 0.5f;
+        maxP->desc = "Longest delay any of the 16 frequency bands can get";
+        fbP->desc = "Each band feeds back into itself - long smeared trails";
+        src->desc = "What makes the 16 band delays change"; div->desc = "How often they change (internal clock)";
+        stepP->desc = "How far the band delays wander per change (small = slow drift)";
+        thresh->desc = "Input level that triggers a change (Clock = Threshold)";
+        tiltP->desc = "Shift delays: negative = lows longer, positive = highs longer";
+        linkP->desc = "Same band delays on left and right"; mixP->desc = "Dry / wet";
     }
+    float bandDelay (int c, int b) const { return delays[c & 1][b]; }
+    static constexpr int numBands() { return kBands; }
     void prepare (double sr, int) override
     {
         frames = (int) (sr * 3.1 / Stft::kHop) + 2;
@@ -211,17 +220,22 @@ class SpectralBeauty : public Module
 public:
     SpectralBeauty() : Module ("specbeauty", "Spectral Beauty", Category::Spectral, 1, 1)
     {
-        modeP  = &addChoice ("mode", "Mode", { "A Drunk %", "B Random all", "C Drunk step", "D Random sparse" });
-        src    = &addChoice ("source", "Clock", clockSourceNames());
+        modeP  = &addChoice ("mode", "Pattern", { "Wander some", "Jump all", "Wander all", "Sparse peaks" });
+        src    = &addChoice ("source", "Change On", clockSourceNames());
         div    = &addChoice ("div", "Rate", divisionNames(), 5);
-        prob   = &addParam ("prob", "Probability", 0, 100, 30, "%");
-        stepP  = &addParam ("step", "Step", 0, 1, 0.15f);
-        rangeP = &addParam ("range", "Range", 0, 60, 36, "dB");
-        glideP = &addParam ("glide", "Glide", 0, 0.999f, 0.9f);
+        prob   = &addParam ("prob", "Bands Changed", 0, 100, 30, "%");
+        stepP  = &addParam ("step", "Wander Step", 0, 1, 0.15f);
+        rangeP = &addParam ("range", "Depth", 0, 60, 36, "dB");
+        glideP = &addParam ("glide", "Smoothness", 0, 0.999f, 0.9f);
         thresh = &addParam ("thresh", "Thresh", 0.001f, 1, 0.2f, "", 0.4f);
         mixP   = &addParam ("mix", "Mix", 0, 1, 1);
-        resetP = &addTrigger ("flat", "Flatten");
+        resetP = &addTrigger ("flat", "Reset Flat");
         for (int b = 0; b < kBands; ++b) { target[b] = 1.f; cur[b] = 1.f; walk[b].value = 1.f; }
+        modeP->desc = "How the 256-band EQ curve changes: wander a few bands, jump all, wander all, or sparse peaks";
+        src->desc = "What makes the EQ curve change"; div->desc = "How often it changes (internal clock)";
+        prob->desc = "Share of bands that change each time"; stepP->desc = "Size of each wander step";
+        rangeP->desc = "How deep the bands can be cut"; glideP->desc = "How softly the curve moves to its new shape";
+        thresh->desc = "Input level that triggers a change (Clock = Threshold)"; resetP->desc = "Set all bands back to flat";
     }
     void prepare (double, int) override { for (auto& s : stft) s.reset(); trig.reset(); }
     int tailSamples() const override { return Stft::kSize * 2; }
@@ -280,18 +294,25 @@ public:
     {
         inNames = { "Carrier", "Modulator" };
         routeP = &addChoice ("routing", "Routing", { "Straight", "Reverse", "Shift +3", "Shift -3", "Odd/Even", "Random" });
-        lowP   = &addParam ("lowFreq", "Lowest", 40, 400, 100, "Hz", 0.5f);
-        highP  = &addParam ("highFreq", "Highest", 2000, 16000, 8000, "Hz", 0.5f);
-        qP     = &addParam ("q", "Q", 1, 30, 8, "", 0.5f);
+        lowP   = &addParam ("lowFreq", "Lowest Band", 40, 400, 100, "Hz", 0.5f);
+        highP  = &addParam ("highFreq", "Highest Band", 2000, 16000, 8000, "Hz", 0.5f);
+        qP     = &addParam ("q", "Sharpness", 1, 30, 8, "", 0.5f);
         attP   = &addParam ("attack", "Attack", 0.5f, 100, 5, "ms", 0.5f);
         relP   = &addParam ("release", "Release", 5, 1000, 60, "ms", 0.5f);
-        shiftP = &addParam ("freqShift", "Carrier Shift", -12, 12, 0, "st");
-        noiseP = &addParam ("noise", "Unvoiced", 0, 1, 0.1f);
-        rndP   = &addTrigger ("reroll", "New Random");
+        shiftP = &addParam ("freqShift", "Carrier Pitch", -12, 12, 0, "st");
+        noiseP = &addParam ("noise", "Noise Add", 0, 1, 0.1f);
+        rndP   = &addTrigger ("reroll", "New Routing");
         mixP   = &addParam ("mix", "Mix", 0, 1, 1);
         gainP  = &addParam ("gain", "Gain", 0, 4, 1.5f, "", 0.5f);
         for (int b = 0; b < kBands; ++b) perm[b] = b;
+        routeP->desc = "Which modulator band opens which carrier band (Straight = classic vocoder)";
+        lowP->desc = "Frequency of the lowest of the 16 bands"; highP->desc = "Frequency of the highest band";
+        qP->desc = "Band filter sharpness (high = narrow, ringing)"; attP->desc = "How fast a band opens"; relP->desc = "How fast a band closes";
+        shiftP->desc = "Move the carrier bands up/down"; noiseP->desc = "Add noise to the carrier (helps consonants)";
+        rndP->desc = "Draw a new random band routing (Routing = Random)";
+        inNames = { "Carrier", "Modulator" };
     }
+    float bandEnv (int b) const { return env[b]; }
     void prepare (double, int) override { lastKey = -1; for (auto& e : env) e = 0; }
 
     void process (const Transport&, int n) override
