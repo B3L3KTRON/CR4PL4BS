@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <fstream>
 #include <string>
+#include <set>
 
 using namespace gx;
 
@@ -219,6 +220,20 @@ int main()
             for (auto& m : e.modules) if (m->type != "mixer") randomizeModule (*m, r);
             randomPatch (e, r);
             auto st = render (e, 1, "", sr); bad |= st.nan; peak = std::max (peak, st.peak);
+        }
+        // FX dice per track: chains must stay disjoint, audible and finite
+        {
+            std::vector<std::string> chains[6]; bool okFx = true, disjoint = true;
+            for (int round = 0; round < 12; ++round)
+            {
+                for (int i = 0; i < 6; ++i) randomFxChain (e, i, r, chains[i], round == 11 && i == 0);
+                std::set<std::string> seen;
+                for (auto& c : chains) for (auto& f : c) { if (seen.count (f)) disjoint = false; seen.insert (f); }
+                auto st = render (e, 1, "", sr); okFx &= ! st.nan && st.peak <= 1.0001f && st.rms > 1e-4;
+            }
+            const bool ok = okFx && disjoint && chains[0].empty();
+            std::printf ("%-28s %s  12 rounds x 6 tracks, disjoint %d, dry works %d\n", "FX dice per track", ok ? "OK  " : "FAIL", (int) disjoint, (int) chains[0].empty());
+            if (! ok) ++failures;
         }
         std::printf ("%-28s %s  20 rounds, peak %.3f%s\n", "random stress", ! bad && peak <= 1.0001f ? "OK  " : "FAIL", peak, bad ? "  NaN!" : "");
         if (bad || peak > 1.0001f) ++failures;

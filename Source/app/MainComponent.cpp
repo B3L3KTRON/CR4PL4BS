@@ -24,6 +24,12 @@ MainComponent::MainComponent()
     {
         auto s = std::make_unique<LooperStrip> (ctx, *engine.bank.loopers[(size_t) i], i, *this);
         s->onSelect = [this] (int k) { selectLooper (k); };
+        s->onRouting = [this, i]
+        {
+            if (matrixView) matrixView->changed();
+            const auto& st = *strips[(size_t) i];
+            flash ("LOOP " + String (i + 1) + (st.fxChain.empty() ? String (": effects off (dry)") : ": FX " + st.joinChain()));
+        };
         looperArea.addAndMakeVisible (*s); strips.push_back (std::move (s));
     }
     looperView.setViewedComponent (&looperArea, false); looperView.setScrollBarsShown (true, false);
@@ -73,17 +79,12 @@ MainComponent::MainComponent()
     recB.setColour (TextButton::buttonOnColourId, col::rec);
     recB.onClick = [this] { toggleRecording(); };
     recB.setTooltip ("Record the master output to ~/Music/" + String (kProductName) + "/Recordings (one click start, one click stop)");
-    helpB.onClick = [this]
-    {
-        AlertWindow::showMessageBoxAsync (MessageBoxIconType::NoIcon, String (kProductName) + " - quick guide",
-            "LOOPERS: drop audio or ANY file (raw data) on a strip. Drag on the waveform = loop points, Alt/Cmd-drag = zone for random loop points, double-click = full.\n"
-            "REC on an empty looper records a first take that sets the loop length and starts playing; REC on a filled looper overdubs.\n\n"
-            "MATRIX: one grid for everything. Rows are outputs, columns are inputs. Click = on/off, drag up/down = level, right-click = clear.\n"
-            "Every module panel also has IN <- / OUT -> boxes for quick patching.\n\n"
-            "SNAPSHOTS 1-10: click = recall (morphs over MORPH time), shift-click or Shift+number = store. Number keys recall.\n\n"
-            "KNOBS: right-click = MIDI learn / modulate by Mod A-D / reset. Double-click = default.\n\n"
-            "KEYS: Up/Down select looper, Space play/stop, R record, Cmd+Z undo crop, Cmd+S save, Cmd+O open.");
-    };
+    helpB.onClick = [this] { toggleHelp (! help.isVisible()); };
+    helpB.setTooltip ("Quick guide on/off (H)");
+    addChildComponent (help);
+    help.onClose = [this] { toggleHelp (false); };
+    help.onShowAtStart = [this] (bool b) { props->setValue ("helpOnStart", b); props->saveIfNeeded(); };
+    help.setShowAtStart (props->getBoolValue ("helpOnStart", true));
 
     auto setupSlider = [this] (Slider& s, double lo, double hi, double v, const String& suffix, double mid = 0)
     {
@@ -175,6 +176,11 @@ MainComponent::MainComponent()
             pump (400);
             Timer::callAfterDelay (1500, [this, shot] { auto img = createComponentSnapshot (getLocalBounds()); PNGImageFormat png; FileOutputStream fo { File (shot) }; fo.setPosition (0); fo.truncate(); png.writeImageToStream (img, fo); fo.flush(); JUCEApplication::quit(); });
         });
+    {
+        const bool testRun = SystemStats::getEnvironmentVariable ("CRL_SELFTEST", {}).isNotEmpty() || SystemStats::getEnvironmentVariable ("CRL_SCREENSHOT", {}).isNotEmpty();
+        const bool wantHelp = SystemStats::getEnvironmentVariable ("CRL_HELP", {}) == "1" || (! testRun && props->getBoolValue ("helpOnStart", true));
+        if (wantHelp) Timer::callAfterDelay (600, [this] { toggleHelp (true); });
+    }
     if (auto rep = SystemStats::getEnvironmentVariable ("CRL_SELFTEST", {}); rep.isNotEmpty())
         Timer::callAfterDelay (1500, [this, rep] { runSelfTest (File (rep)); });
     setSize (1600, 1000);
@@ -223,25 +229,60 @@ void MainComponent::audioDeviceIOCallbackWithContext (const float* const* in, in
 void MainComponent::paint (Graphics& g)
 {
     g.fillAll (col::bg);
-    g.setColour (col::frame.withAlpha (0.5f)); g.fillRect (0, 44, getWidth(), 1); g.fillRect (0, 76, getWidth(), 1);
+    g.setColour (col::frame.withAlpha (0.5f)); g.fillRect (0, 56, getWidth(), 1); g.fillRect (0, 90, getWidth(), 1);
 
-    // bracket logo in the spirit of "[gleetch LAB]": [ CR4P L4BS ]
-    auto r = title.getBounds().toFloat();
+    // Logo A4: outlined wordmark in thin brackets, subline justified over the full logo width
+    const auto r = title.getBounds().toFloat();
+    const float subH = 9.f, gapY = 4.f;
+    const auto logo = r.withTrimmedBottom (subH + gapY);
     const String name (kProductName);
-    const String small = name.substring (0, name.length() / 2), big = name.substring (name.length() / 2);
-    const Font br = headFont (r.getHeight() + 4.f), bigF = headFont (r.getHeight()), smallF = headFont (10.f).withExtraKerningFactor (0.3f);
-    const float base = r.getBottom() - 3.f;
-    float x = r.getX();
-    auto put = [&] (const Font& f, const String& t, float y) { g.setFont (f); g.drawSingleLineText (t, (int) x, (int) y); x += (float) GlyphArrangement::getStringWidthInt (f, t) + 3.f; };
+   #if JUCE_MAC
+    Font heavy = col::theme == 1 ? Font (FontOptions ("Menlo", 40.f, Font::bold)) : Font (FontOptions ("Avenir Next Condensed", "Heavy", 40.f));
+   #else
+    Font heavy (FontOptions (40.f, Font::bold));
+   #endif
+    GlyphArrangement ga; ga.addLineOfText (heavy.withExtraKerningFactor (0.1f), name, 0, 0);
+    Path word; ga.createPath (word);
+    const auto wb = word.getBounds();
+    const float capH = logo.getHeight() * 0.78f, sc = capH / jmax (1.f, wb.getHeight());
+    const float brW = logo.getHeight() * 0.32f, gapX = logo.getHeight() * 0.28f, thick = 1.5f;
+    float wordW = wb.getWidth() * sc, total = brW * 2 + gapX * 2 + wordW;
+    float squeeze = total > r.getWidth() ? r.getWidth() / total : 1.f;   // never overflow the slot
+    wordW *= squeeze; total = r.getWidth() < total ? r.getWidth() : total;
+    const float x0 = r.getX(), top = logo.getY(), h = logo.getHeight();
     g.setColour (col::text);
-    put (br, "[", base + 2.f); put (smallF, small, base); put (bigF, big, base); put (br, "]", base + 2.f);
+    auto bracket = [&] (float x, bool left)
+    {
+        const float bx = left ? x : x + brW * squeeze - thick;
+        g.fillRect (bx, top, thick, h);
+        g.fillRect (left ? x : x, top, brW * squeeze, thick);
+        g.fillRect (left ? x : x, top + h - thick, brW * squeeze, thick);
+    };
+    bracket (x0, true);
+    const float wx = x0 + (brW + gapX) * squeeze;
+    word.applyTransform (AffineTransform::translation (-wb.getX(), -wb.getY()).scaled (sc * squeeze, sc).translated (wx, top + (h - capH) * 0.5f));
+    g.strokePath (word, PathStrokeType (1.2f));
+    bracket (wx + wordW + gapX * squeeze, false);
+    // subline: one letter per slot, first at the left bracket, last at the right bracket
+    const String sub ("MODULAR GLITCH LAB");
+    const Font sf = uiFont (7.5f, true);
+    g.setFont (sf); g.setColour (col::dim);
+    float sum = 0; for (int k = 0; k < sub.length(); ++k) sum += GlyphArrangement::getStringWidth (sf, sub.substring (k, k + 1));
+    const float spacing = (total - sum) / (float) jmax (1, sub.length() - 1);
+    float cx = x0; const float baseY = r.getBottom() - 1.f;
+    for (int k = 0; k < sub.length(); ++k)
+    {
+        const String ch = sub.substring (k, k + 1);
+        g.drawSingleLineText (ch, (int) std::round (cx), (int) baseY);
+        cx += GlyphArrangement::getStringWidth (sf, ch) + spacing;
+    }
 }
 
 void MainComponent::resized()
 {
     auto b = getLocalBounds();
-    auto row1 = b.removeFromTop (48).reduced (6, 8);
-    title.setBounds (row1.removeFromLeft (180).reduced (4, 2));
+    auto row1 = b.removeFromTop (56).reduced (6, 8);
+    title.setBounds (row1.removeFromLeft (196).reduced (4, 0));
     dspB.setBounds (row1.removeFromLeft (52).reduced (2, 0)); audioB.setBounds (row1.removeFromLeft (66).reduced (2, 0));
     openB.setBounds (row1.removeFromLeft (60).reduced (2, 0)); saveB.setBounds (row1.removeFromLeft (60).reduced (2, 0));
     demoB.setBounds (row1.removeFromLeft (62).reduced (2, 0)); helpB.setBounds (row1.removeFromLeft (30).reduced (2, 0));
@@ -279,6 +320,35 @@ void MainComponent::resized()
     const int w = looperView.getWidth() - (h * 6 > avail ? looperView.getScrollBarThickness() : 0);
     looperArea.setSize (w, h * 6);
     for (int i = 0; i < 6; ++i) strips[(size_t) i]->setBounds (0, i * h, w, h - 3);
+    if (help.isVisible()) layoutHelp();
+}
+
+void MainComponent::toggleHelp (bool show)
+{
+    help.setVisible (show);
+    helpB.setToggleState (show, dontSendNotification);
+    if (show) { layoutHelp(); help.toFront (false); }
+    grabKeyboardFocus();
+}
+
+void MainComponent::layoutHelp()
+{
+    help.setBounds (getLocalBounds());
+    auto in = [this] (Component& c, Rectangle<int> r) { return getLocalArea (&c, r); };
+    auto& st = *strips[0];
+    std::vector<HelpOverlay::Item> it {
+        { demoB.getBounds(), String (CharPointer_UTF8 ("DEMO: lädt 6 Loops und 10 Szenen auf die Tasten 1-0. Bester Einstieg - danach einfach die Szenen durchklicken.")) },
+        { snapB[0].getBounds().getUnion (snapB[9].getBounds()), String (CharPointer_UTF8 ("SNAPSHOTS 1-0: Klick = abrufen (gleitet über die MORPH-Zeit), Shift-Klick = aktuellen Zustand speichern. Zahlentasten gehen auch.")) },
+        { rndAllB.getBounds(), String (CharPointer_UTF8 ("RANDOM ALL: würfelt alle Effekte und Loop-Bereiche und gleitet dorthin. Shift = nur ein bisschen.")) },
+        { in (st, st.waveArea()), String (CharPointer_UTF8 ("WELLENFORM: ziehen = Loop wählen (rastet am GRID ein), Kanten ziehen = Länge, Mitte ziehen = verschieben, Mausrad = weiterschieben. Shift = frei, Alt/Cmd = Zufallszone. Datei hierher ziehen = laden.")) },
+        { in (st, st.transportArea()), String (CharPointer_UTF8 ("PLAY / REC / SYNC: REC auf leerem Looper nimmt auf. Mit REC-Länge in Takten startet die Aufnahme am nächsten Takt und stoppt selbst. SYNC = im Tempo.")) },
+        { in (st, st.diceArea()), String (CharPointer_UTF8 ("RND würfelt den Loop (Bereich, Speed, Pitch, Zufallsmodus). FX hängt 1-2 zufällige Effekte in diese Spur - Shift-Klick auf FX = Effekte wieder weg.")) },
+        { in (st, st.lengthArea()), String (CharPointer_UTF8 ("LENGTH = Takte des Samples (1/2 und x2 korrigieren), GRID = Raster, REC = Aufnahmelaenge, RANDOM LOOP = Zufallssprünge im Takt.")) },
+        { in (st, st.knobArea()), String (CharPointer_UTF8 ("REGLER: drüberfahren = Erklärung, Doppelklick = Standardwert, Rechtsklick = MIDI-Learn oder Modulation.")) },
+        { tabs.getTabbedButtonBar().getBounds() + tabs.getPosition(), String (CharPointer_UTF8 ("MATRIX: Ausgänge oben, Eingänge links, Klick = verbinden, ziehen = Pegel. Rechts alle Verbindungen in Klartext. MODULES / SPECTRAL / MIXER / MODULATION = die Module.")) },
+        { loopsB.getBounds().getUnion (panelB.getBounds()), String (CharPointer_UTF8 ("LOOPS / SPLIT / PANEL: Looper groß, beides oder Matrix/Module groß. SKIN rechts daneben: LAB oder GRAPHITE.")) },
+    };
+    help.setItems (std::move (it));
 }
 
 void MainComponent::setLayoutMode (int m)
@@ -304,6 +374,8 @@ bool MainComponent::keyPressed (const KeyPress& k)
         if (c == digit || k.getTextCharacter() == digit) { if (mods.isShiftDown()) storeSnapshot (n); else recallSnapshot (n); return true; }
         if (k.getTextCharacter() == shifted[n]) { storeSnapshot (n); return true; }
     }
+    if ((c == 'H' || c == 'h') && ! mods.isCommandDown()) { toggleHelp (! help.isVisible()); return true; }
+    if (c == KeyPress::escapeKey && help.isVisible()) { toggleHelp (false); return true; }
     if (c == KeyPress::upKey)   { selectLooper ((selected + 5) % 6); return true; }
     if (c == KeyPress::downKey) { selectLooper ((selected + 1) % 6); return true; }
     auto& lp = *engine.bank.loopers[(size_t) selected];
@@ -671,6 +743,9 @@ var MainComponent::toJson()
         sn.add (var (o.get()));
     }
     root->setProperty ("snapshots", sn);
+    Array<var> chains;
+    for (auto& st : strips) { Array<var> c; for (auto& f : st->fxChain) c.add (String (f)); chains.add (c); }
+    root->setProperty ("fxChains", chains);
     return var (root.get());
 }
 
@@ -781,6 +856,13 @@ void MainComponent::fromJson (const var& v, const File&)
                 undo[(size_t) i].reset();
             }
         }
+    if (auto* ch = v.getProperty ("fxChains", var()).getArray())
+        for (int i = 0; i < jmin (6, ch->size()); ++i)
+        {
+            auto& st = *strips[(size_t) i]; st.fxChain.clear();
+            if (auto* a = (*ch)[i].getArray()) for (auto& f : *a) st.fxChain.push_back (f.toString().toStdString());
+            st.setFxLabel();
+        }
     if (modView) modView->rebuildList();
 }
 } // namespace ui
@@ -873,6 +955,15 @@ void MainComponent::runSelfTest (const File& report)
         bool okMods = true; static gx::Rng r2 (5);
         for (auto& m : engine.modules) { gx::randomizeModule (*m, r2); pump (20); okMods &= finite(); }
         check ("module RND buttons (all 26) stay finite", okMods);
+        // FX dice on every track
+        recallSnapshot (0, 0.0); settle();
+        for (auto& st : strips) st->randomFx (false);
+        pump (300);
+        bool chainsOk = true; for (auto& st : strips) chainsOk &= ! st->fxChain.empty() || true;
+        check ("FX dice on all 6 tracks: audible + finite", finite() && engine.masterMeter[0] > 0.001f && chainsOk, String (engine.masterMeter[0], 3));
+        strips[0]->randomFx (true);
+        check ("FX dice shift = dry again", strips[0]->fxChain.empty() && engine.getConnection (engine.findSource ("Looper 1"), engine.findDest ("Mixer Ch 1")) > 0);
+        toggleHelp (true); check ("help overlay opens", help.isVisible()); toggleHelp (false); check ("help overlay closes", ! help.isVisible());
         // 9 UI switches
         setSkin (1); setSkin (0); setLayoutMode (0); setLayoutMode (2); setLayoutMode (1);
         for (int t = 0; t < tabs.getNumTabs(); ++t) { tabs.setCurrentTabIndex (t); timerCallback(); }

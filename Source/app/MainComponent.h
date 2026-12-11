@@ -1,5 +1,6 @@
 #pragma once
 #include "Views.h"
+#include "Help.h"
 #include "core/Demo.h"
 
 namespace ui
@@ -51,6 +52,9 @@ private:
     void selectLooper (int k);
     void setSkin (int t);
     void setLayoutMode (int m);
+    void toggleHelp (bool show);
+    void layoutHelp();
+    HelpOverlay help;
     void randomAll();
     void loadDemo();
     void runSelfTest (const File& report);

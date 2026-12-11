@@ -77,12 +77,70 @@ inline void randomLoopRegion (Module& looper, Rng& r)
     looper.findParam ("end")->set ((float) std::min (n, startPart + len) / (float) n);
 }
 
+inline const std::vector<std::string>& fxNames()
+{
+    static const std::vector<std::string> fx { "Grainy", "Harmony", "Dual Spectral Delay", "Spectral Beauty", "Fluffy Clouds", "Muug Filter", "Echogeek",
+                                               "Electronic Dysphemia", "Dirty Friend", "Disgregator", "CD Skipper", "Flicker", "Modal Resonator" };
+    return fx;
+}
+
+// FX dice for ONE loop track: removes the track's previous chain and puts 1-2 random
+// effects between Looper <i> and its mixer channel. Only effects no other track uses
+// are picked, so tracks never steal each other's effects and no feedback loop appears.
+// chain: in = the chain this track had, out = the new one (empty = dry).
+inline void randomFxChain (Engine& e, int looper, Rng& r, std::vector<std::string>& chain, bool dry = false)
+{
+    const int S = e.numSources(), D = e.numDests();
+    for (auto& f : chain)
+    {
+        const int s = e.findSource (f), d = e.findDest (f);
+        for (int k = 0; k < D; ++k) e.setConnection (s, k, 0.f);
+        for (int k = 0; k < S; ++k) e.setConnection (k, d, 0.f);
+    }
+    const std::string me = "Looper " + std::to_string (looper + 1), ch = "Mixer Ch " + std::to_string (looper + 1);
+    const int ls = e.findSource (me);
+    for (int k = 0; k < D; ++k) e.setConnection (ls, k, 0.f);
+    chain.clear();
+    if (! dry)
+    {
+        std::vector<int> freeIdx;
+        const auto& fx = fxNames();
+        for (int i = 0; i < (int) fx.size(); ++i)
+        {
+            const int d = e.findDest (fx[(size_t) i]), s = e.findSource (fx[(size_t) i]);
+            bool used = false;
+            for (int k = 0; k < S && ! used; ++k) used = e.getConnection (k, d) > 0;
+            for (int k = 0; k < D && ! used; ++k) used = e.getConnection (s, k) > 0;
+            if (! used) freeIdx.push_back (i);
+        }
+        const int n = std::min ((int) freeIdx.size(), 1 + r.integer (2));
+        for (int k = 0; k < n; ++k)
+        {
+            const int pick = r.integer ((int) freeIdx.size());
+            chain.push_back (fx[(size_t) freeIdx[(size_t) pick]]);
+            freeIdx.erase (freeIdx.begin() + pick);
+        }
+    }
+    std::string prev = me;
+    for (auto& f : chain)
+    {
+        e.setConnection (e.findSource (prev), e.findDest (f), 1.f);
+        if (auto* m = e.modules[(size_t) e.sourceModule (e.findSource (f))].get())
+        {
+            randomizeModule (*m, r);
+            if (auto* mix = m->findParam ("mix")) mix->set (r.range (0.5f, 1.f));
+            if (m->type == "grainy") m->findParam ("source")->set ((float) (looper + 1));  // grain this track's own sample
+        }
+        prev = f;
+    }
+    e.setConnection (e.findSource (prev), e.findDest (ch), 1.f);
+}
+
 // Random but always audible patch: every playing looper -> 0..2 effects -> its mixer channel -> master
 inline void randomPatch (Engine& e, Rng& r)
 {
     e.clearMatrix();
-    std::vector<std::string> fx { "Grainy", "Harmony", "Dual Spectral Delay", "Spectral Beauty", "Fluffy Clouds", "Muug Filter", "Echogeek",
-                                  "Electronic Dysphemia", "Dirty Friend", "Disgregator", "CD Skipper", "Flicker", "Modal Resonator" };
+    const auto& fx = fxNames();
     for (int i = 0; i < 6; ++i)
     {
         auto* lp = e.bank.loopers[(size_t) i];

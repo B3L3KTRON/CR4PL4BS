@@ -31,6 +31,12 @@ Built from scratch in C++17 / JUCE 8. The DSP engine (`Source/core`,
 * Bigger, clearer type (Avenir Next Condensed), a tooltip for every control, live band displays on the spectral modules.
 * Self test: `CRL_SELFTEST=report.txt ./CR4PL4BS` drives the whole app (demo, snapshots, save/load, crop/undo, bar recording, MIDI learn, all randomisers, skins).
 
+## New in 0.3
+
+* **Logo A4**: outlined wordmark in thin brackets, subline over the full width.
+* **FX dice per loop track** (FX button): 1-2 random effects with random settings between the looper and its mixer channel; only effects no other track uses, so tracks never share an effect and no feedback loop appears. Shift-click = dry. Chains are saved with the project.
+* **Quick guide overlay** (? or H): numbered markers on the real controls, German explanations, optional at start.
+
 ## Better handling than the original
 
 * **One matrix** for everything (no separate patchbay). Rows = outputs, columns = inputs. Click = on/off, drag = **level per connection**, right-click = clear row/column. Ramped connections (0 ms … 2 min).

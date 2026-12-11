@@ -103,6 +103,7 @@ public:
         const String info = hasAudio ? String (b->name).toUpperCase() + "   " + String (b->length / b->sourceRate, 2) + " S"
                                      : String ("DROP AUDIO / ANY FILE HERE  -  OR PRESS REC");
         g.drawText (info, r.reduced (6, 4).toNearestInt(), Justification::topLeft);
+        if (fxText.isNotEmpty()) { g.setColour (col::cyan); g.drawText (fxText, r.reduced (6, 4).toNearestInt(), Justification::topRight); }
         // record states
         if (lp.isArmed() || lp.isRecording())
         {
@@ -180,6 +181,7 @@ public:
     }
     std::function<void()> onMenu, onSelect;
     bool dragOver = false;
+    String fxText;
 
 private:
     enum Mode { None, NewSel, ResizeStart, ResizeEnd, Move, Zone };
@@ -252,7 +254,10 @@ public:
         halfB.onClick = [this] { auto* p = lp.findParam ("beats"); p->set (jmax (0.25f, p->get() * 0.5f)); };
         dblB.onClick  = [this] { auto* p = lp.findParam ("beats"); p->set (jmin (256.f, p->get() * 2.f)); };
         halfB.setTooltip ("Halve the musical length (loop plays twice as fast when synced)"); dblB.setTooltip ("Double the musical length");
-        for (auto* b : { &loadB, &writeB, &cropB, &undoB, &moreB, &rndB, &halfB, &dblB }) addAndMakeVisible (*b);
+        for (auto* b : { &loadB, &writeB, &cropB, &undoB, &moreB, &rndB, &fxB, &halfB, &dblB }) addAndMakeVisible (*b);
+        fxB.setButtonText ("FX"); fxB.setColour (TextButton::buttonColourId, col::panel2);
+        fxB.setTooltip ("FX dice: puts 1-2 random effects (with random settings) on this loop track. Click again = new ones. Shift-click = effects off (dry).");
+        fxB.onClick = [this] { randomFx (ModifierKeys::currentModifiers.isShiftDown()); };
         loadB.setButtonText ("LOAD"); writeB.setButtonText ("WRITE"); cropB.setButtonText ("CROP"); undoB.setButtonText ("UNDO"); moreB.setButtonText ("MORE"); rndB.setButtonText ("RND");
         loadB.onClick  = [this] { host.chooseFile (index, false); };
         writeB.onClick = [this] { host.writeLoop (index); };
@@ -304,8 +309,8 @@ public:
         const int tw = W * 52 / 100 / 5;
         for (auto& t : toggles) t->setBounds (row1.removeFromLeft (tw).reduced (2, 0));
         row1.removeFromLeft (8);
-        const int bw = row1.getWidth() / 6;
-        for (auto* bt : { &loadB, &writeB, &cropB, &undoB, &moreB, &rndB }) bt->setBounds (row1.removeFromLeft (bw).reduced (2, 0));
+        const int bw = row1.getWidth() / 7;
+        for (auto* bt : { &loadB, &writeB, &cropB, &undoB, &moreB, &rndB, &fxB }) bt->setBounds (row1.removeFromLeft (bw).reduced (2, 0));
         right.removeFromTop (5);
         // row 2: length (bars) | grid | rec length | random loop
         auto row2 = right.removeFromTop (24);
@@ -337,6 +342,29 @@ public:
     }
     void setSelected (bool s) { if (s != selected) { selected = s; repaint(); } }
     gx::Looper& looper() { return lp; }
+    // --- FX dice for this track
+    void randomFx (bool dry)
+    {
+        static gx::Rng r ((uint64) Time::getHighResolutionTicks() ^ 0xf00d);
+        gx::randomFxChain (ctx.engine, index, r, fxChain, dry);
+        setFxLabel();
+        if (onRouting) onRouting();
+    }
+    void setFxLabel()
+    {
+        wave.fxText = fxChain.empty() ? String() : "FX: " + joinChain();
+        fxB.setToggleState (! fxChain.empty(), dontSendNotification);
+    }
+    String joinChain() const { StringArray a; for (auto& f : fxChain) a.add (String (f).toUpperCase()); return a.joinIntoString (" > "); }
+    std::vector<std::string> fxChain;
+    std::function<void()> onRouting;
+    // areas for the help overlay (in this strip's coordinates)
+    Rectangle<int> waveArea() const { return wave.getBounds(); }
+    Rectangle<int> transportArea() const { return toggles.front()->getBounds().getUnion (toggles.back()->getBounds()); }
+    Rectangle<int> diceArea() const { return rndB.getBounds().getUnion (fxB.getBounds()); }
+    Rectangle<int> lengthArea() const { return lenL.getBounds().getUnion (rndDiv->getBounds()); }
+    Rectangle<int> knobArea() const { return knobs.front()->getBounds(); }
+
     void randomize (bool selectionOnly)
     {
         static gx::Rng r ((uint64) Time::getHighResolutionTicks() ^ 0x55aa);
@@ -382,7 +410,7 @@ private:
     std::vector<std::unique_ptr<Toggle>> toggles; std::vector<std::unique_ptr<Knob>> knobs;
     std::unique_ptr<Choice> gridC, recC, rndMode, rndDiv;
     Label lenL, gridL, recL, rndL, lenText;
-    TextButton loadB, writeB, cropB, undoB, moreB, rndB, halfB, dblB;
+    TextButton loadB, writeB, cropB, undoB, moreB, rndB, fxB, halfB, dblB;
     Component::SafePointer<ModulePanel> more; bool selected = false;
 };
 
