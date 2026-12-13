@@ -42,6 +42,9 @@ jobs:
           APP=$(find build -name "*.app" -path "*Release*" | head -1)
           echo "App: $APP"
           BIN="$APP/Contents/MacOS/$(basename "$APP" .app)"
+          echo "--- verify: app icon"
+          ls -la "$APP/Contents/Resources/"
+          test -n "$(find "$APP/Contents/Resources" -name '*.icns' -size +20k)" || { echo "::error::app icon missing"; exit 1; }
           echo "--- verify: architectures + minimum macOS"
           lipo -archs "$BIN"
           lipo -archs "$BIN" | grep -q arm64 && lipo -archs "$BIN" | grep -q x86_64
